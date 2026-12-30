@@ -1,5 +1,6 @@
 // Pay-later / hold-your-price rules. Mirrors the server (server.js), which
 // re-validates everything; keep the two in sync.
+// Deposits are no longer collected; this credits clients who already paid one
 export const DEPOSIT_AMOUNT = 1000
 export const MIN_TRAINING_LEAD_DAYS = 14
 export const TRAINING_WINDOW_END = '2027-03-31'

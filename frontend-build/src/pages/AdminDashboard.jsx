@@ -355,10 +355,8 @@ function ProposalRow({ p }) {
         <div className="proposal-row-badges">
           <span className={`admin-badge badge-${p.status}`}>{statusLabel}</span>
           <span className={`admin-badge badge-${p.payment_status}`}>{p.payment_status}</span>
-          {isPayLater && (
-            <span style={{ fontSize: 12, color: p.deposit_paid ? '#00a35f' : '#b45309' }}>
-              {p.deposit_paid ? '$1,000 deposit paid' : 'Deposit pending'}
-            </span>
+          {p.deposit_paid && (
+            <span style={{ fontSize: 12, color: '#00a35f' }}>$1,000 deposit paid</span>
           )}
           {p.requested_training_week && (
             <span style={{ fontSize: 12, color: '#64748b' }}>Week of {fmtDate(p.requested_training_week)}</span>
