@@ -551,12 +551,12 @@ const BALANCE_DUE_BEFORE_DAYS = 14;    // balance due 2 weeks before the trainin
 const BALANCE_DUE_MIN_DAYS = 7;        // ...but never sooner than 1 week after signing
 
 // Latest date a pay-later training week may start: the fixed hold window,
-// or six months out once that window has passed.
+// or six months out once no bookable week is left in that window.
 function trainingWindowEnd() {
+  if (addDays(null, MIN_TRAINING_LEAD_DAYS) <= '2027-03-29') return TRAINING_WINDOW_END; // last Monday in the window
   const sixMonths = new Date();
   sixMonths.setUTCMonth(sixMonths.getUTCMonth() + 6);
-  const rolling = sixMonths.toISOString().slice(0, 10);
-  return rolling > TRAINING_WINDOW_END ? rolling : TRAINING_WINDOW_END;
+  return sixMonths.toISOString().slice(0, 10);
 }
 
 // YYYY-MM-DD offset from a YYYY-MM-DD date (or from today when null)

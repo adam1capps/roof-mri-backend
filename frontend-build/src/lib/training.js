@@ -9,12 +9,15 @@ function isoDate(d) {
   return d.toISOString().slice(0, 10)
 }
 
-// Latest start date: the fixed hold window, or six months out once it passes
+// Latest start date: the fixed hold window, or six months out once no
+// bookable week is left in it
 export function trainingWindowEnd() {
+  const earliest = new Date()
+  earliest.setUTCDate(earliest.getUTCDate() + MIN_TRAINING_LEAD_DAYS)
+  if (isoDate(earliest) <= '2027-03-29') return TRAINING_WINDOW_END // last Monday in the window
   const sixMonths = new Date()
   sixMonths.setUTCMonth(sixMonths.getUTCMonth() + 6)
-  const rolling = isoDate(sixMonths)
-  return rolling > TRAINING_WINDOW_END ? rolling : TRAINING_WINDOW_END
+  return isoDate(sixMonths)
 }
 
 // Mondays (YYYY-MM-DD) from 2 weeks out through the end of the window
