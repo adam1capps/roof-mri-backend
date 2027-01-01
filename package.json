@@ -6,6 +6,12 @@
     "scripts": {
         "start": "node server.js"
     },
+    "engines": {
+        "node": ">=22.24.0 <23"
+    },
+    "overrides": {
+        "qs": "^6.17.2"
+    },
     "dependencies": {
         "@clerk/express": "^2.1.49",
         "@sendgrid/mail": "^8.1.0",

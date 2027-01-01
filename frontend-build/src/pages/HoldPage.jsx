@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useParams, useSearchParams, Link } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import TermsAccordion from '../components/TermsAccordion'
 import SignaturePad from '../components/SignaturePad'
 import { DEPOSIT_AMOUNT, getTrainingWeeks, trainingWindowEnd, formatWeekLabel, formatDate } from '../lib/training'
@@ -22,16 +22,12 @@ function Check() {
 
 export default function HoldPage() {
   const { id } = useParams()
-  const [searchParams] = useSearchParams()
-  const depositParam = searchParams.get('deposit')
 
   const [proposal, setProposal] = useState(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [week, setWeek] = useState('')
   const [error, setError] = useState(null)
-  const [redirecting, setRedirecting] = useState(false)
-  const [confirming, setConfirming] = useState(depositParam === 'success')
 
   useEffect(() => {
     async function load() {
@@ -48,54 +44,7 @@ export default function HoldPage() {
     load()
   }, [id])
 
-  // After Stripe sends them back, wait for the webhook to record the deposit
-  useEffect(() => {
-    if (depositParam !== 'success') return
-    let cancelled = false
-    async function poll() {
-      for (let i = 0; i < 15; i++) {
-        if (cancelled) return
-        try {
-          const res = await fetch(`${API}/api/proposals/${id}/payment-status`)
-          const data = await res.json()
-          if (data.deposit_paid) {
-            setProposal(prev => prev ? { ...prev, ...data } : prev)
-            break
-          }
-        } catch { /* retry */ }
-        await new Promise(r => setTimeout(r, 2000))
-      }
-      if (!cancelled) setConfirming(false)
-    }
-    poll()
-    return () => { cancelled = true }
-  }, [depositParam, id])
-
-  async function startDeposit() {
-    setRedirecting(true)
-    const res = await fetch(`${API}/api/proposals/${id}/deposit`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ returnTo: 'hold' }),
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.checkoutUrl) {
-      setRedirecting(false)
-      throw new Error(data.error || 'Could not start the deposit payment')
-    }
-    window.location.href = data.checkoutUrl
-  }
-
-  async function payDepositOnly() {
-    setError(null)
-    try {
-      await startDeposit()
-    } catch (err) {
-      setError(err.message)
-    }
-  }
-
-  // Sign (Sign Now, Pay Later) and go straight to the deposit checkout
+  // Sign on the pay-later path; signing is what holds the price
   async function handleSign(signatureName, signatureData) {
     setError(null)
     try {
@@ -123,8 +72,16 @@ export default function HoldPage() {
         const data = await res.json().catch(() => ({}))
         throw new Error(data.error || 'Could not sign the agreement')
       }
-      setProposal(prev => ({ ...prev, status: 'signed_pay_later', requested_training_week: week, signature_name: signatureName }))
-      await startDeposit()
+      const status = await fetch(`${API}/api/proposals/${id}/payment-status`)
+        .then(r => (r.ok ? r.json() : {})).catch(() => ({}))
+      setProposal(prev => ({
+        ...prev,
+        ...status,
+        status: 'signed_pay_later',
+        requested_training_week: week,
+        signature_name: signatureName,
+      }))
+      window.scrollTo(0, 0)
     } catch (err) {
       setError(err.message)
       throw err // lets SignaturePad show its own error state
@@ -164,6 +121,7 @@ export default function HoldPage() {
   const isPayLater = proposal.status === 'signed_pay_later'
   const signedPayNow = proposal.status === 'signed'
   const depositPaid = !!proposal.deposit_paid
+  const amountDue = price - (depositPaid ? DEPOSIT_AMOUNT : 0)
   const proposalLink = `/p/${id}`
 
   return (
@@ -184,16 +142,8 @@ export default function HoldPage() {
         </div>
       </div>
 
-      {/* Waiting for Stripe confirmation */}
-      {confirming && !depositPaid && (
-        <div className="card" style={{ borderRadius: 10, textAlign: 'center' }}>
-          <div className="spinner" />
-          <p style={{ marginTop: 12, color: '#64748b' }}>Confirming your deposit…</p>
-        </div>
-      )}
-
       {/* Paid in full */}
-      {!confirming && isPaid && (
+      {isPaid && (
         <div className="card" style={{ borderRadius: 10, textAlign: 'center' }}>
           <h2 style={{ color: NAVY, marginBottom: 8 }}>You{'’'}re all set</h2>
           <p style={{ color: '#475569' }}>Your training is paid in full. We{'’'}ll be in touch to confirm your dates.</p>
@@ -201,47 +151,32 @@ export default function HoldPage() {
       )}
 
       {/* Price held */}
-      {!confirming && !isPaid && isPayLater && depositPaid && (
+      {!isPaid && isPayLater && (
         <div className="card" style={{ borderRadius: 10 }}>
           <h2 style={{ color: NAVY, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
             <Check /> Your price is held
           </h2>
           <p style={{ color: '#475569', lineHeight: 1.7, marginBottom: 12 }}>
-            Thank you! Your {fmt(DEPOSIT_AMOUNT)} deposit is in and your {fmt(price)} price is locked.
+            Thank you! Your agreement is signed and your {fmt(price)} price is locked.
           </p>
           <ul style={{ color: '#475569', lineHeight: 1.9, paddingLeft: 20, marginBottom: 16 }}>
             {proposal.requested_training_week && (
               <li>Requested training: <strong style={{ color: NAVY }}>{formatWeekLabel(proposal.requested_training_week)}</strong></li>
             )}
-            <li>Remaining balance: <strong style={{ color: NAVY }}>{fmt(price - DEPOSIT_AMOUNT)}</strong>
-              {proposal.payment_due_date && <>, due by <strong style={{ color: NAVY }}>{formatDate(proposal.payment_due_date)}</strong></>}
+            {depositPaid && <li>Deposit paid: <strong style={{ color: NAVY }}>{fmt(DEPOSIT_AMOUNT)}</strong></li>}
+            <li>Amount due: <strong style={{ color: NAVY }}>{fmt(amountDue)}</strong>
+              {proposal.payment_due_date && <> by <strong style={{ color: NAVY }}>{formatDate(proposal.payment_due_date)}</strong></>}
             </li>
           </ul>
           <p style={{ color: '#64748b', fontSize: 14, marginBottom: 16 }}>
             We{'’'}ll reach out to confirm your training dates. Your requested week is a request, and we{'’'}ll do our best to accommodate it.
           </p>
-          <Link to={proposalLink} className="btn-small">View your proposal</Link>
-        </div>
-      )}
-
-      {/* Signed pay-later, deposit still owed (e.g. they left Stripe early) */}
-      {!confirming && !isPaid && isPayLater && !depositPaid && (
-        <div className="card" style={{ borderRadius: 10, textAlign: 'center' }}>
-          <h2 style={{ color: NAVY, marginBottom: 8 }}>One step left</h2>
-          <p style={{ color: '#475569', lineHeight: 1.7, marginBottom: 16 }}>
-            Your agreement is signed. Pay the {fmt(DEPOSIT_AMOUNT)} non-refundable deposit to hold your {fmt(price)} price.
-            {depositParam === 'cancelled' && ' (The payment window was closed before it finished.)'}
-          </p>
-          {error && <p style={{ color: '#dc2626', fontSize: 14, marginBottom: 12 }}>{error}</p>}
-          <button type="button" className="cta-btn" onClick={payDepositOnly} disabled={redirecting} style={{ background: NAVY }}>
-            {redirecting ? 'Opening secure checkout…' : `Pay ${fmt(DEPOSIT_AMOUNT)} Deposit`}
-          </button>
-          <p style={{ color: '#94a3b8', fontSize: 12, marginTop: 10 }}>Secure payment by Stripe</p>
+          <Link to={proposalLink} className="btn-small">View or pay your proposal</Link>
         </div>
       )}
 
       {/* Already signed on the pay-now path */}
-      {!confirming && !isPaid && signedPayNow && (
+      {!isPaid && signedPayNow && (
         <div className="card" style={{ borderRadius: 10, textAlign: 'center' }}>
           <h2 style={{ color: NAVY, marginBottom: 8 }}>Your proposal is already signed</h2>
           <p style={{ color: '#475569', marginBottom: 16 }}>You can complete payment from your proposal.</p>
@@ -250,15 +185,14 @@ export default function HoldPage() {
       )}
 
       {/* Main flow: unsigned */}
-      {!confirming && !isPaid && !isPayLater && !signedPayNow && (
+      {!isPaid && !isPayLater && !signedPayNow && (
         <>
           <div className="card" style={{ borderRadius: 10, marginBottom: 20 }}>
             <h2 style={{ color: NAVY, fontSize: '1.15rem', marginBottom: 12 }}>How it works</h2>
             <ol style={{ color: '#475569', lineHeight: 1.8, paddingLeft: 20, margin: 0 }}>
               <li>Pick the week you{'’'}d like to train, any time through <strong style={{ color: NAVY }}>{formatDate(trainingWindowEnd())}</strong>.</li>
-              <li>Sign the training agreement below.</li>
-              <li>Pay a <strong style={{ color: NAVY }}>{fmt(DEPOSIT_AMOUNT)} non-refundable deposit</strong>. It goes toward your {fmt(price)} total.</li>
-              <li>The remaining <strong style={{ color: NAVY }}>{fmt(price - DEPOSIT_AMOUNT)}</strong> is due two weeks before your training week.</li>
+              <li>Sign the training agreement below. That holds your price, with no deposit.</li>
+              <li>Your <strong style={{ color: NAVY }}>{fmt(price)}</strong> is due two weeks before your training week.</li>
             </ol>
           </div>
 
@@ -285,11 +219,9 @@ export default function HoldPage() {
           {week ? (
             <>
               {error && <p style={{ color: '#dc2626', fontSize: 14, textAlign: 'center', marginBottom: 12 }}>{error}</p>}
-              <SignaturePad onSign={handleSign} companyName={proposal.company} disabled={redirecting} />
+              <SignaturePad onSign={handleSign} companyName={proposal.company} />
               <p style={{ textAlign: 'center', color: '#94a3b8', fontSize: 13, marginTop: 12 }}>
-                {redirecting
-                  ? 'Opening secure checkout…'
-                  : `After you sign, you'll pay the ${fmt(DEPOSIT_AMOUNT)} non-refundable deposit on Stripe's secure checkout.`}
+                Nothing is charged today.
               </p>
             </>
           ) : (

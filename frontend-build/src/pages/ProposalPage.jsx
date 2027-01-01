@@ -63,7 +63,6 @@ export default function ProposalPage() {
   const [signError, setSignError] = useState(null)
   const [justSigned, setJustSigned] = useState(false)
   const [checkingPayment, setCheckingPayment] = useState(false)
-  const [checkingDeposit, setCheckingDeposit] = useState(false)
   const [showConfigurator, setShowConfigurator] = useState(false)
   const [configuring, setConfiguring] = useState(false)
   const [fabMode, setFabMode] = useState('build')
@@ -72,7 +71,6 @@ export default function ProposalPage() {
   const signatureRef = useRef(null)
 
   const paymentParam = searchParams.get('payment')
-  const depositParam = searchParams.get('deposit')
 
   useEffect(() => {
     async function fetchProposal() {
@@ -121,36 +119,6 @@ export default function ProposalPage() {
     return () => { cancelled = true }
   }, [paymentParam, proposal?.id, id])
 
-  // Poll for deposit after Stripe redirect
-  useEffect(() => {
-    if (depositParam !== 'success' || !proposal) return
-    let cancelled = false
-    async function pollDeposit() {
-      setCheckingDeposit(true)
-      for (let i = 0; i < 15; i++) {
-        if (cancelled) return
-        try {
-          const res = await fetch(`${API}/api/proposals/${id}/payment-status`)
-          const data = await res.json()
-          if (data.deposit_paid) {
-            setProposal((prev) => ({
-              ...prev,
-              deposit_paid: true,
-              payment_due_date: data.payment_due_date,
-              requested_training_week: data.requested_training_week,
-            }))
-            setCheckingDeposit(false)
-            return
-          }
-        } catch { /* retry */ }
-        await new Promise((r) => setTimeout(r, 2000))
-      }
-      setCheckingDeposit(false)
-    }
-    pollDeposit()
-    return () => { cancelled = true }
-  }, [depositParam, proposal?.id, id])
-
   async function handleConfigure(config) {
     setConfiguring(true)
     try {
@@ -192,6 +160,9 @@ export default function ProposalPage() {
         setSignError(msg)
         throw new Error(msg)
       }
+      const status = paymentPath === 'pay_later'
+        ? await fetch(`${API}/api/proposals/${id}/payment-status`).then(r => (r.ok ? r.json() : {})).catch(() => ({}))
+        : {}
       const newStatus = paymentPath === 'pay_later' ? 'signed_pay_later' : 'signed'
       setProposal((prev) => ({
         ...prev,
@@ -199,6 +170,7 @@ export default function ProposalPage() {
         signature_name: signatureName,
         signed_at: new Date().toISOString(),
         requested_training_week: requestedTrainingWeek || prev.requested_training_week,
+        payment_due_date: status.payment_due_date || prev.payment_due_date,
       }))
       setJustSigned(true)
       setFabMode('hidden')
@@ -219,25 +191,6 @@ export default function ProposalPage() {
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
         setSignError(data.error || 'Failed to start payment')
-        return
-      }
-      const data = await res.json()
-      window.location.href = data.checkoutUrl
-    } catch {
-      setSignError('Failed to connect to payment system')
-    }
-  }
-
-  async function handleDeposit() {
-    setSignError(null)
-    try {
-      const res = await fetch(`${API}/api/proposals/${id}/deposit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      })
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        setSignError(data.error || 'Failed to start deposit payment')
         return
       }
       const data = await res.json()
@@ -291,7 +244,7 @@ export default function ProposalPage() {
     enterprise: Number(proposal.enterprise_price) || FIXED_PRICES.enterprise,
   }
   const totalPrice = Number(proposal.total_price) || (selectedTier ? tierPrices[selectedTier] : 0)
-  const balanceAfterDeposit = totalPrice - DEPOSIT_AMOUNT
+  const amountDue = totalPrice - (depositPaid ? DEPOSIT_AMOUNT : 0)
   const proposalDate = proposal.created_at
     ? new Date(proposal.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
     : new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
@@ -456,10 +409,10 @@ export default function ProposalPage() {
                     Sign Now. Pay Later.
                   </div>
                   <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: 2 }}>
-                    ({fmt(DEPOSIT_AMOUNT)} non-refundable deposit required)
+                    (No deposit required)
                   </div>
                   <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: 6 }}>
-                    Hold your price and pick a training week through {formatDate(trainingWindowEnd())}. The balance is due 2 weeks before training.
+                    Hold your price and pick a training week through {formatDate(trainingWindowEnd())}. Payment is due 2 weeks before training.
                   </div>
                 </div>
               </div>
@@ -565,10 +518,10 @@ export default function ProposalPage() {
           {hasPrice && (
             <div style={{ marginTop: 12, display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
               <button className="cta-btn" onClick={() => handlePayFull('card')} type="button" style={{ fontSize: '1rem' }}>
-                Retry by Card {'—'} {fmt(depositPaid ? balanceAfterDeposit : totalPrice)}
+                Retry by Card {'—'} {fmt(amountDue)}
               </button>
               <button className="cta-btn" onClick={() => handlePayFull('ach')} type="button" style={{ fontSize: '1rem', background: '#1B2A4A' }}>
-                Retry by ACH {'—'} {fmt(depositPaid ? balanceAfterDeposit : totalPrice)}
+                Retry by ACH {'—'} {fmt(amountDue)}
               </button>
             </div>
           )}
@@ -580,14 +533,6 @@ export default function ProposalPage() {
         <div style={{ textAlign: 'center', padding: '60px 0' }}>
           <div className="spinner" />
           <p style={{ marginTop: 12, color: '#9ba3b5', fontSize: 14 }}>Confirming your payment...</p>
-        </div>
-      )}
-
-      {/* Checking deposit spinner */}
-      {checkingDeposit && !depositPaid && (
-        <div style={{ textAlign: 'center', padding: '60px 0' }}>
-          <div className="spinner" />
-          <p style={{ marginTop: 12, color: '#9ba3b5', fontSize: 14 }}>Confirming your deposit...</p>
         </div>
       )}
 
@@ -635,7 +580,7 @@ export default function ProposalPage() {
       )}
 
       {/* SIGNED — PAY LATER PATH */}
-      {isPayLater && !isPaid && !isProcessing && !paymentFailed && !checkingPayment && !checkingDeposit && (
+      {isPayLater && !isPaid && !isProcessing && !paymentFailed && !checkingPayment && (
         <div style={{ textAlign: 'center', padding: '60px 0' }}>
           <div className="signed-badge visible" style={{ display: 'inline-flex', marginBottom: 20 }}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#00a35f" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -662,63 +607,33 @@ export default function ProposalPage() {
             <p style={{ color: '#dc2626', fontSize: 13, marginBottom: 12 }}>{signError}</p>
           )}
 
-          {/* Deposit not yet paid */}
-          {!depositPaid && (
-            <div>
-              <p style={{ color: '#64748b', fontSize: '0.9rem', marginBottom: 16 }}>
-                A {fmt(DEPOSIT_AMOUNT)} non-refundable deposit holds your price and requested training week. It goes toward your total.
-              </p>
-              <button className="cta-btn" onClick={handleDeposit} type="button" style={{ fontSize: '1rem' }}>
-                Pay {fmt(DEPOSIT_AMOUNT)} Deposit
-              </button>
-              <p style={{ color: '#9ba3b5', fontSize: 12, marginTop: 10 }}>
-                Secure payment powered by Stripe
-              </p>
-            </div>
-          )}
-
-          {/* Deposit paid, balance remaining */}
           {depositPaid && (
-            <div>
-              <div style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                background: '#f0fdf4',
-                border: '1px solid #bbf7d0',
-                borderRadius: 8,
-                padding: '8px 16px',
-                marginBottom: 20,
-              }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#00a35f" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-                <span style={{ color: '#166534', fontSize: '0.85rem', fontWeight: 600 }}>{fmt(DEPOSIT_AMOUNT)} Deposit Paid</span>
-              </div>
-              {proposal.payment_due_date && (
-                <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: 16 }}>
-                  Balance of {fmt(balanceAfterDeposit)} due by{' '}
-                  <strong>{formatDate(proposal.payment_due_date)}</strong>
-                </p>
-              )}
-              <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-                <button className="cta-btn" onClick={() => handlePayFull('card')} type="button" style={{ fontSize: '1rem' }}>
-                  Pay Balance by Card — {fmt(balanceAfterDeposit)}
-                </button>
-                <button
-                  className="cta-btn"
-                  onClick={() => handlePayFull('ach')}
-                  type="button"
-                  style={{ fontSize: '1rem', background: '#1B2A4A' }}
-                >
-                  Pay Balance by ACH — {fmt(balanceAfterDeposit)}
-                </button>
-              </div>
-              <p style={{ color: '#9ba3b5', fontSize: 12, marginTop: 10 }}>
-                Secure payment powered by Stripe
-              </p>
-            </div>
+            <p style={{ color: '#166534', fontSize: '0.85rem', fontWeight: 600, marginBottom: 16 }}>
+              {fmt(DEPOSIT_AMOUNT)} deposit paid
+            </p>
           )}
+          <p style={{ color: '#64748b', fontSize: '0.9rem', marginBottom: 16 }}>
+            Your {fmt(totalPrice)} price is held. {fmt(amountDue)} is due
+            {proposal.payment_due_date
+              ? <> by <strong>{formatDate(proposal.payment_due_date)}</strong></>
+              : ' two weeks before your training week'}, or you can pay now.
+          </p>
+          <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button className="cta-btn" onClick={() => handlePayFull('card')} type="button" style={{ fontSize: '1rem' }}>
+              Pay by Card — {fmt(amountDue)}
+            </button>
+            <button
+              className="cta-btn"
+              onClick={() => handlePayFull('ach')}
+              type="button"
+              style={{ fontSize: '1rem', background: '#1B2A4A' }}
+            >
+              Pay by ACH — {fmt(amountDue)}
+            </button>
+          </div>
+          <p style={{ color: '#9ba3b5', fontSize: 12, marginTop: 10 }}>
+            Secure payment powered by Stripe
+          </p>
         </div>
       )}
 

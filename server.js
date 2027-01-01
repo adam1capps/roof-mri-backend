@@ -82,8 +82,8 @@ app.post('/api/stripe-webhook', express.raw({ type: 'application/json' }), async
       return res.json({ received: true });
     }
 
-    // Hold-my-price deposit (Sign Now, Pay Later) – marks the deposit paid,
-    // NOT the proposal itself
+    // Deposit from a checkout opened before deposits were dropped – marks the
+    // deposit paid (credited toward the balance), NOT the proposal itself
     if (proposalId && session.metadata?.is_deposit === 'true') {
       try {
         await pool.query(
@@ -544,19 +544,19 @@ function tierPricesFor(proposal) {
 }
 
 // Pay-later flow constants
-const DEPOSIT_AMOUNT = 1000;           // $1,000 deposit to hold a price ("Sign Now, Pay Later")
+const DEPOSIT_AMOUNT = 1000;           // deposits are no longer collected; credits clients who already paid one
 const MIN_TRAINING_LEAD_DAYS = 14;     // requested week must start 2+ weeks out
 const TRAINING_WINDOW_END = '2027-03-31'; // hold-your-price training must happen by this date
 const BALANCE_DUE_BEFORE_DAYS = 14;    // balance due 2 weeks before the training week...
 const BALANCE_DUE_MIN_DAYS = 7;        // ...but never sooner than 1 week after signing
 
 // Latest date a pay-later training week may start: the fixed hold window,
-// or six months out once that window has passed.
+// or six months out once no bookable week is left in that window.
 function trainingWindowEnd() {
+  if (addDays(null, MIN_TRAINING_LEAD_DAYS) <= '2027-03-29') return TRAINING_WINDOW_END; // last Monday in the window
   const sixMonths = new Date();
   sixMonths.setUTCMonth(sixMonths.getUTCMonth() + 6);
-  const rolling = sixMonths.toISOString().slice(0, 10);
-  return rolling > TRAINING_WINDOW_END ? rolling : TRAINING_WINDOW_END;
+  return sixMonths.toISOString().slice(0, 10);
 }
 
 // YYYY-MM-DD offset from a YYYY-MM-DD date (or from today when null)
@@ -826,7 +826,7 @@ function buildPricingNoticeEmail(p, proposalUrl) {
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
 <body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;">
-<div style="display:none;max-height:0;overflow:hidden;">Hold your $10,000 price with a $1,000 non-refundable deposit and train any time before March 31, 2027.</div>
+<div style="display:none;max-height:0;overflow:hidden;">Sign by December 31 to hold your $10,000 price and train any time before March 31, 2027.</div>
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f1f5f9;">
 <tr><td align="center" style="padding:24px 12px;">
 <table width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06);">
@@ -863,7 +863,7 @@ function buildPricingNoticeEmail(p, proposalUrl) {
 <!-- Option 1: hold the price -->
 <tr><td style="padding:24px 28px 4px 28px;">
   <p style="margin:0 0 6px 0;font-size:13px;font-weight:700;color:#1B2A4A;text-transform:uppercase;letter-spacing:1px;">Not ready to schedule yet?</p>
-  <p style="margin:0;font-size:14px;color:#475569;line-height:1.7;">Hold your $10,000 price with a $1,000 non-refundable deposit, which goes toward your total. Then schedule your training for any time between now and <strong style="color:#1B2A4A;">March 31, 2027</strong>. That gives your team six months to fit it in.</p>
+  <p style="margin:0;font-size:14px;color:#475569;line-height:1.7;">Hold your $10,000 price by signing by <strong style="color:#1B2A4A;">December 31, 2026</strong>. No deposit is needed. Schedule your training for any time between now and <strong style="color:#1B2A4A;">March 31, 2027</strong>; payment is due two weeks before your training week.</p>
 </td></tr>
 <tr><td style="padding:18px 28px 8px 28px;text-align:center;">
   <table cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;">
@@ -2014,7 +2014,7 @@ app.post('/api/proposals/:id/sign', signLimiter, async (req, res) => {
               <p style="font-size:13px;color:#64748b;margin:0">Total: <strong style="color:#1B2A4A">${p.total_price ? '$' + Number(p.total_price).toLocaleString() : 'TBD'}</strong></p>
             </div>
             <p style="font-size:14px;color:#374151;line-height:1.6;margin-bottom:12px">${path === 'pay_later'
-              ? `Next step: pay your $${DEPOSIT_AMOUNT.toLocaleString()} non-refundable deposit from your proposal page to hold your price and requested training week. The remaining balance is due by ${p.payment_due_date ? new Date(p.payment_due_date).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' }) : 'two weeks before your training'}.`
+              ? `Your price is held. We'll reach out to confirm your training dates. Payment is due by${p.payment_due_date ? new Date(p.payment_due_date).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' }) : 'two weeks before your training'}, and you can pay any time from your proposal page.`
               : 'Next step: complete your payment to lock in your training dates. You can pay directly from your proposal page.'}</p>
             <p style="font-size:14px;color:#374151;line-height:1.6">Questions? Reply to this email or reach out to adam@re-dry.com.</p>
           </div>
@@ -2045,7 +2045,7 @@ app.post('/api/proposals/:id/sign', signLimiter, async (req, res) => {
           <p style="font-size:13px;color:#64748b">${p.tier ? p.tier.charAt(0).toUpperCase() + p.tier.slice(1) : 'Client Choice'} | ${p.total_price ? '$' + Number(p.total_price).toLocaleString() : 'TBD'}</p>
           <p style="font-size:13px;color:#64748b">Signed by: ${safeSignatureName}</p>
           ${path === 'pay_later' ? `
-          <p style="font-size:13px;color:#b45309;font-weight:600">Hold My Price &mdash; $${DEPOSIT_AMOUNT.toLocaleString()} deposit pending, balance due ${p.payment_due_date ? new Date(p.payment_due_date).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' }) : 'before training'}</p>
+          <p style="font-size:13px;color:#b45309;font-weight:600">Hold My Price &mdash; payment due${p.payment_due_date ? new Date(p.payment_due_date).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' }) : 'before training'}</p>
           <p style="font-size:13px;color:#64748b">Requested training week: ${p.requested_training_week ? new Date(p.requested_training_week).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : 'N/A'} (request only, not confirmed)</p>` : ''}
         </div>
       </div>`,
@@ -2219,58 +2219,6 @@ app.post('/api/proposals/:id/checkout', checkoutLimiter, async (req, res) => {
       console.error('Failed to revert checkout_pending status:', revertErr);
     }
     res.status(500).json({ error: 'Failed to create checkout session' });
-  }
-});
-
-// ── POST /api/proposals/:id/deposit ───────────────────────────────
-// Deposit checkout for "Sign Now, Pay Later" (hold-my-price) proposals
-app.post('/api/proposals/:id/deposit', checkoutLimiter, async (req, res) => {
-  try {
-    const { rows } = await pool.query('SELECT * FROM proposals WHERE id = $1', [req.params.id]);
-    if (rows.length === 0) return res.status(404).json({ error: 'Proposal not found' });
-
-    const proposal = rows[0];
-    if (proposal.status !== 'signed_pay_later') {
-      return res.status(400).json({ error: 'Deposits only apply to Sign Now, Pay Later proposals' });
-    }
-    if (proposal.deposit_paid) {
-      return res.status(409).json({ error: 'The deposit has already been paid' });
-    }
-    if (proposal.payment_status === 'paid') {
-      return res.status(409).json({ error: 'This proposal has already been paid in full' });
-    }
-
-    const returnPath = req.body?.returnTo === 'hold' ? '/hold' : '';
-    const baseUrl = process.env.PROPOSAL_BASE_URL || 'https://proposals.roof-mri.com';
-    const session = await stripe.checkout.sessions.create({
-      payment_method_types: ['card'],
-      line_items: [{
-        price_data: {
-          currency: 'usd',
-          product_data: {
-            name: 'Roof MRI Training – Deposit',
-            description: `$${DEPOSIT_AMOUNT.toLocaleString()} non-refundable deposit to hold training price for ${proposal.company} (applied to your total)`,
-          },
-          unit_amount: DEPOSIT_AMOUNT * 100,
-        },
-        quantity: 1,
-      }],
-      mode: 'payment',
-      customer_email: proposal.email,
-      metadata: { proposal_id: proposal.id, is_deposit: 'true' },
-      success_url: `${baseUrl}/p/${proposal.id}${returnPath}?deposit=success`,
-      cancel_url: `${baseUrl}/p/${proposal.id}${returnPath}?deposit=cancelled`,
-    });
-
-    await pool.query(
-      `UPDATE proposals SET deposit_stripe_session_id = $1 WHERE id = $2`,
-      [session.id, proposal.id]
-    );
-
-    res.json({ checkoutUrl: session.url });
-  } catch (err) {
-    console.error('Deposit checkout error:', err);
-    res.status(500).json({ error: 'Failed to create deposit checkout session' });
   }
 });
 

@@ -1,5 +1,6 @@
 // Pay-later / hold-your-price rules. Mirrors the server (server.js), which
 // re-validates everything; keep the two in sync.
+// Deposits are no longer collected; this credits clients who already paid one
 export const DEPOSIT_AMOUNT = 1000
 export const MIN_TRAINING_LEAD_DAYS = 14
 export const TRAINING_WINDOW_END = '2027-03-31'
@@ -8,12 +9,15 @@ function isoDate(d) {
   return d.toISOString().slice(0, 10)
 }
 
-// Latest start date: the fixed hold window, or six months out once it passes
+// Latest start date: the fixed hold window, or six months out once no
+// bookable week is left in it
 export function trainingWindowEnd() {
+  const earliest = new Date()
+  earliest.setUTCDate(earliest.getUTCDate() + MIN_TRAINING_LEAD_DAYS)
+  if (isoDate(earliest) <= '2027-03-29') return TRAINING_WINDOW_END // last Monday in the window
   const sixMonths = new Date()
   sixMonths.setUTCMonth(sixMonths.getUTCMonth() + 6)
-  const rolling = isoDate(sixMonths)
-  return rolling > TRAINING_WINDOW_END ? rolling : TRAINING_WINDOW_END
+  return isoDate(sixMonths)
 }
 
 // Mondays (YYYY-MM-DD) from 2 weeks out through the end of the window
